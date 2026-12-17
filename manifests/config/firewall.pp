@@ -12,7 +12,13 @@ class simp_snmpd::config::firewall {
 
   simplib::assert_optional_dependency($module_name, 'simp/iptables')
 
-  $flist = simp_snmpd::firewall_list($simp_snmpd::agentaddress)
+  # snmpd listens on udp:161 when agentaddress isn't set, or is removed.
+  $_agentaddress = $simp_snmpd::agentaddress ? {
+    Array   => $simp_snmpd::agentaddress,
+    default => ['udp:161'],
+  }
+
+  $flist = simp_snmpd::firewall_list($_agentaddress)
   $flist.each |Array $part| {
     case $part[0] {
       'udp': {

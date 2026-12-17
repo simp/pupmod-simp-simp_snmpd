@@ -1,0 +1,6 @@
+---
+compliance_engine::enforcement:
+  - simp:defaults
+simp_snmpd::purge_simp_snmpd_dir: false
+simp_snmpd::location: 'Rack 7'
+simp_snmpd::snmpd_service_ensure: 'stopped'

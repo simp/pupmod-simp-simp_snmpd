@@ -25,18 +25,7 @@ class simp_snmpd::rsync {
       timeout      => $simp_snmpd::rsync_timeout,
       delete       => true,
       preserve_acl => false,
-      notify       => Service['snmpd']
-    }
-
-    if $simp_snmpd::dlmods {
-      $_dlmods = $simp_snmpd::dlmods.map |$dlname| { "dlmod ${dlname} ${simp_snmpd::rsync_dlmod_dir}/dlmod/${dlname}.so\n" }
-      file { "${simp_snmpd::simp_snmpd_dir}/dlmod.conf":
-        owner   => $simp_snmpd::service_config_dir_owner,
-        group   => $simp_snmpd::service_config_dir_group,
-        mode    => '0750',
-        content => $_dlmods.join,
-        notify  => Service['snmpd']
-      }
+      notify       => Class['simp_snmpd::service']
     }
   }
 
@@ -57,7 +46,7 @@ class simp_snmpd::rsync {
       timeout  => $simp_snmpd::rsync_timeout,
       source   => "${simp_snmpd::rsync_source}/mibs",
       target   => $simp_snmpd::rsync_mibs_dir,
-      notify   => Service['snmpd'],
+      notify   => Class['simp_snmpd::service'],
     }
   }
 }

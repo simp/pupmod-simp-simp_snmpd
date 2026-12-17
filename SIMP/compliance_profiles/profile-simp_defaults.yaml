@@ -1,0 +1,34 @@
+# The `simp:defaults` Sicura Compliance Engine profile.
+#
+# Enforcing it (Hiera `compliance_engine::enforcement: [simp:defaults]`)
+# restores the configuration `simp_snmpd` applied by default before the 5.0.0
+# blast-radius refactor (where a bare `include simp_snmpd` installs only the
+# package). The checks are defined in checks.yaml.
+---
+version: 2.0.0
+profiles:
+  simp:defaults:
+    checks:
+      simp:defaults.simp_snmpd.snmpd_service_ensure: true
+      simp:defaults.simp_snmpd.snmpd_service_startatboot: true
+      simp:defaults.simp_snmpd.trap_service_ensure: true
+      simp:defaults.simp_snmpd.trap_service_startatboot: true
+      simp:defaults.simp_snmpd.snmpd_options: true
+      simp:defaults.simp_snmpd.agentaddress: true
+      simp:defaults.simp_snmpd.default_community: true
+      simp:defaults.simp_snmpd.do_not_log_tcpwrappers: true
+      simp:defaults.simp_snmpd.maxgetbulkrepeats: true
+      simp:defaults.simp_snmpd.maxgetbulkresponses: true
+      simp:defaults.simp_snmpd.leave_pidfile: true
+      simp:defaults.simp_snmpd.location: true
+      simp:defaults.simp_snmpd.contact: true
+      simp:defaults.simp_snmpd.services: true
+      simp:defaults.simp_snmpd.sysname: true
+      simp:defaults.simp_snmpd.v3_users_hash: true
+      simp:defaults.simp_snmpd.view_hash: true
+      simp:defaults.simp_snmpd.group_hash: true
+      simp:defaults.simp_snmpd.access_hash: true
+      simp:defaults.simp_snmpd.firewall: true
+      simp:defaults.simp_snmpd.purge_simp_snmpd_dir: true
+      simp:defaults.simp_snmpd.service_config_perms: true
+      simp:defaults.simp_snmpd.service_config_dir_perms: true

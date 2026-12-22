@@ -54,12 +54,77 @@ puppet-snmp directly.
 
 ## Breaking changes in 5.0.0
 
-The module no longer accepts `MD5` authentication or `DES` privacy on any OS
-release. Catalog compilation fails when either one is used in:
+### A bare `include` only installs the package
 
-* `simp_snmpd::defauthtype`, `simp_snmpd::defprivtype` or
-  `simp_snmpd::supported_privtypes`
-* any user's `authtype` or `privtype` in `simp_snmpd::v3_users_hash`
+`include simp_snmpd` now installs `net-snmp` and does nothing else. It doesn't
+manage the `snmpd` or `snmptrapd` service, change `snmpd.conf`, create users,
+views, groups or access rules, or open the firewall. Set a parameter to manage
+that one thing. `undef` (the default) leaves it as it is, a value sets it, and
+`absent` removes it.
+
+To get the behavior of 4.1.0 back, enforce the `simp:defaults` profile:
+
+```yaml
+compliance_engine::enforcement:
+  - simp:defaults
+```
+
+The profile is in `SIMP/compliance_profiles/` and sets the parameters that
+4.1.0 defaulted. This includes the destructive one: it purges
+`/etc/snmp/simp_snmpd.d` of files that Puppet doesn't manage. Your own Hiera
+wins over the profile, so a site that wants "like 4.1.0, but without the
+purge" sets `simp_snmpd::purge_simp_snmpd_dir: false`.
+
+`simp_snmpd::firewall` follows `simp_options::firewall` only through the
+profile. A site that enforces the profile needs the `simp_options` module
+installed, or `simp_options::firewall` set in its own Hiera. A site that sets
+the key but doesn't enforce the profile must now set `simp_snmpd::firewall`.
+
+With a service that this module doesn't manage, a change is written to disk but
+`snmpd` keeps running with the old one. Restart it (`systemctl restart snmpd`)
+to load the change.
+
+### Configuration is edited in place
+
+* `class snmp` is no longer declared. `snmp::*` Hiera keys and references to
+  `Class['snmp']` stop applying. The puppet/snmp module is still needed for the
+  `snmpv3_user` fact and the `snmp::snmpv3_usm_hash` function.
+* `/etc/snmp/snmpd.conf` and `/etc/sysconfig/snmpd` are no longer replaced. Only
+  the lines for the parameters you set are added, changed or removed.
+* The `public` community that the `net-snmp` package ships is left alone unless
+  you set `simp_snmpd::default_community: absent`.
+* `simp_snmpd::agentaddress` can be `undef`, which leaves the packaged setting
+  alone. An empty array writes no line, as it did before, and an element can
+  hold several addresses separated by commas.
+* Each view, group and access rule, and each dlmod, is its own file in
+  `simp_snmpd::simp_snmpd_dir`: `view_<name>.conf`, `group_<name>.conf`,
+  `access_<name>.conf` and `dlmod_<name>.conf`. Set one to `{ ensure: absent }`
+  to remove it; an access rule also names its `groups`, as in
+  `{ ensure: absent, groups: [readonly_group] }`. `view_hash`, `group_hash`, `access_hash` and `v3_users_hash`
+  merge by name across Hiera layers.
+* The settings that `agent.conf` held (`maxgetbulkrepeats`,
+  `maxgetbulkresponses`, `leave_pidfile`, `snmpd_uid` and `snmpd_gid`) are
+  written to `snmpd.conf`, and the line each one had in `agent.conf` is removed
+  when it is set. `agent.conf` itself stays.
+  Likewise `dlmod.conf`, which held every dlmod, is removed when a dlmod is set.
+* Users are created, changed and removed in `/var/lib/net-snmp/snmpd.conf` by
+  this module, not by `snmp::snmpv3_user`. When a user needs a change, `snmpd`
+  is stopped, the file is edited, and `snmpd` is started again if it was
+  running.
+* A view, group or access rule set to `ensure: absent`, and
+  `simp_snmpd::default_community: absent`, also remove the lines an earlier
+  release wrote for them to `snmpd.conf` (`view`, `group`, `access` and
+  `rocommunity public`). A user set to `ensure: absent` also loses its pending
+  `createUser` line in `/var/lib/net-snmp/snmpd.conf`, whether or not `snmpd`
+  has created it yet.
+* `simp_snmpd::service_config_perms` and `simp_snmpd::service_config_dir_perms`
+  are `undef` by default and leave the modes of `snmpd.conf`, `snmptrapd.conf`
+  and `/etc/snmp` alone. When set, they change only those modes. The files and
+  directories this module creates use `0600` and `0750` when they are `undef`.
+* `simp_snmpd::dlmods` is deprecated. Use `simp_snmpd::dlmods_entries`, for
+  example `{ 'my_module': {} }`.
+
+### Removed algorithms and other changes
 
 Before upgrading, change `MD5` to `SHA` or `SHA-256`, and `DES` to `AES` or
 `AES-256`, in Hiera. Change the SNMP managers that log in as those users at the
@@ -71,12 +136,11 @@ Other changes:
 * `/etc/snmp/simp_snmpd.d` is no longer purged by default. To keep deleting the
   files in it that Puppet doesn't manage, set
   `simp_snmpd::purge_simp_snmpd_dir: true`. This also deletes files that an
-  administrator added. Without the purge, setting `simp_snmpd::rsync_dlmod`
-  back to `false` leaves `dlmod.conf` in place, and snmpd keeps loading those
-  modules until you delete it.
+  administrator added, and the files of views, groups, access rules and dlmods
+  that you no longer set.
 * Each user in `simp_snmpd::v3_users_hash` must match the
   `Simp_snmpd::V3user` type. Compilation fails on a setting other than
-  `authpass`, `privpass`, `authtype` and `privtype`, which earlier releases
+  `ensure`, `authpass`, `privpass`, `authtype` and `privtype`, which earlier releases
   ignored. A password must be at least 8 characters. `snmp_ro: ~` still leaves
   out a default user.
 * `simp_snmpd::user_snmpd_dir` is left alone when `simp_snmpd::include_userdir`
@@ -119,11 +183,13 @@ declaration; those fail to compile after the upgrade. A leftover
 
 ### What simp_snmp Affects
 
-This profile wraps around the
-[puppet-snmp module](https://github.com/simp/puppet-snmp).  It is designed to:
+A bare `include simp_snmpd` installs the `net-snmp` package. Everything else is
+opt-in, per setting (see "Breaking changes in 5.0.0"). Set parameters, or
+enforce the `simp:defaults` profile, to:
 
-* Install the `net-snmpd` package
-* Configure and manage the `snmpd` service
+* Edit `snmpd.conf` and `/etc/sysconfig/snmpd` in place
+* Manage the `snmpd` service
+* Create SNMPv3 users, and the views, groups and access rules they use
 * Optionally install the `net-snmp-utils` package and manage clients
 
 NOTE: This module does not configure `snmptrapd`.  This module will,
@@ -132,15 +198,17 @@ default, ensure `snmptrapd` is stopped and disabled. If you decide to enable
 
 ### Beginning With simp_snmp
 
-Install the `puppet-snmp` and `pupmod-simp-simp_snmpd` modules. The `net-snmp`
+Install the `puppet-snmp` (for its `snmpv3_user` fact and `snmp::snmpv3_usm_hash`
+function) and `pupmod-simp-simp_snmpd` modules. The `net-snmp`
 and `net-snmp-utils` packages and their dependencies must be available through
 the package manager.
 
 ## Usage
 
 
-Simp_snmpd configures the snmpd daemon to listen only on the local interface by default.
-Set the following in hieradata to configure `snmpd` to Listen on UDP port 161
+With the `simp:defaults` profile, simp_snmpd configures the snmpd daemon to
+listen only on the local interface. Without it, `simp_snmpd::agentaddress` is
+left alone. Set the following in hieradata to configure `snmpd` to Listen on UDP port 161
 on the local interface and tcp on the interface with the ipaddress associated
 with the hostname.  For more information, see the LISTENING ADDRESS section
   of the `snmpd` man page.
@@ -155,6 +223,7 @@ simp_snmpd::agentaddress:
 classes:
   - simp_snmpd
 ```
+
 
 Or, via instantiation:
 
@@ -176,8 +245,8 @@ by default `/etc/snmp/snmpd.d`.
 ### Access
 
 `simp_snmpd` configures access using the User-based Security Module (USM)
-and View-based Access Control Model (VACM).  By default, it
-will create two users:
+and View-based Access Control Model (VACM).  With the `simp:defaults` profile, it
+creates two users (without it, none are created):
 
 * `snmp_ro`:  A user with readonly access to the system information only
 * `snmp_rw`:  A user with read/write access to all SNMP variables
@@ -202,13 +271,14 @@ will create two users:
 
 ### Logging
 
-`simp_snmpd` is configured to send logs to the system daemon.  If `simp_options`
-syslog and logrotate are enabled, it will configure rsyslog rules to send
-logging to `/var/log/snmpd.log`.
+If `simp_snmpd::syslog` and `simp_snmpd::logrotate` are enabled (they follow
+`simp_options::syslog` and `simp_options::logrotate`), it configures rsyslog
+rules to send logging to `/var/log/snmpd.log`.
 
-This is configured via the `simp_snmpd::snmpd_options` setting.  These are
-the options sent to the snmpd daemon on start up.  By default it is logging
-to facility 6 which will be forwarded to the server if log forwarding is enabled.
+This is configured via the `simp_snmpd::snmpd_options` setting, which is
+written to `/etc/sysconfig/snmpd`.  These are the options sent to the snmpd
+daemon on start up.  The profile sets it to log to facility 6 which will be
+forwarded to the server if log forwarding is enabled.
 
 For more information on these options see the man page for snmpcmd,
 the Logging section.  `Snmpcmd` and its man pages are installed with the
@@ -237,7 +307,7 @@ hand. rsyslog reads the change at its next restart, unless
 
 ### Firewall
 
-If `simp_options` firewall is enabled, it will parse the
+If `simp_snmpd::firewall` is `true`, it will parse the
 `simp_snmpd::agentaddress` list and configure iptables rules to open those
 ports to the trusted nets.  If you want only the SNMP manager to be able to
 access the system, set `simp_snmpd::trusted_nets` to include only the manager

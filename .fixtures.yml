@@ -1,6 +1,11 @@
 ---
 fixtures:
   repositories:
+    # Only needed so spec tests can resolve `compliance_engine::enforcement`
+    # for the `simp:defaults` profile. NOT a module dependency (see metadata.json).
+    compliance_engine:
+      repo: https://github.com/simp/rubygem-simp-compliance_engine.git
+      ref: '2.0.0'
     concat: https://github.com/simp/puppetlabs-concat.git
     firewalld: https://github.com/simp/pupmod-voxpupuli-firewalld.git
     iptables: https://github.com/simp/pupmod-simp-iptables.git
@@ -10,6 +15,9 @@ fixtures:
     rsyslog: https://github.com/simp/pupmod-simp-rsyslog.git
     selinux_core: https://github.com/simp/pupmod-puppetlabs-selinux_core.git
     simp_firewalld: https://github.com/simp/pupmod-simp-simp_firewalld.git
+    simp_options:
+      repo: https://github.com/simp/pupmod-simp-simp_options.git
+      ref: '3.2.0'
     simplib: https://github.com/simp/pupmod-simp-simplib.git
     snmp: https://github.com/simp/puppet-snmp.git
     stdlib: https://github.com/simp/puppetlabs-stdlib.git

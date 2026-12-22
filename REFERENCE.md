@@ -6,36 +6,69 @@
 
 ### Classes
 
+#### Public Classes
+
 * [`simp_snmpd`](#simp_snmpd): Configures the snmpd daemon. Currently, it only uses v3 USM.
-* [`simp_snmpd::config`](#simp_snmpd--config): Configure the SNMPD service
-* [`simp_snmpd::config::agent`](#simp_snmpd--config--agent): Set up sensible agent defaults
 * [`simp_snmpd::config::firewall`](#simp_snmpd--config--firewall): Ensure that firewall rules are defined
 * [`simp_snmpd::config::logging`](#simp_snmpd--config--logging): Ensures that appropriate logging rules are defined
-* [`simp_snmpd::install`](#simp_snmpd--install): Set up snmp group/user if needed, and subsequently change permissions
+* [`simp_snmpd::config::users`](#simp_snmpd--config--users): Add, change or remove the SNMPv3 users in `v3_users_hash`
+* [`simp_snmpd::install`](#simp_snmpd--install): Install the net-snmp package, and the snmp user and group if asked
 * [`simp_snmpd::install::snmpduser`](#simp_snmpd--install--snmpduser): Create systems users for running snmpd daemon
 and owning the snmpd files
-* [`simp_snmpd::install::vacmusers`](#simp_snmpd--install--vacmusers): Create v3 users from user hash
 * [`simp_snmpd::rsync`](#simp_snmpd--rsync): Set up MIBs in rsync
+* [`simp_snmpd::service`](#simp_snmpd--service): Manage the snmpd and snmptrapd services, only when asked
+
+#### Private Classes
+
+* `simp_snmpd::config`: Edit the net-snmp configuration in place, for each parameter that is set
+
+### Defined types
+
+* [`simp_snmpd::config::entry`](#simp_snmpd--config--entry): Manage the drop-in file for one view, group, access or dlmod entry
+* [`simp_snmpd::config::setting`](#simp_snmpd--config--setting): Manage one setting line in a net-snmp configuration file, in place
+* [`simp_snmpd::config::user`](#simp_snmpd--config--user): Add or remove one SNMPv3 user in snmpd's persistent file
 
 ### Functions
 
 * [`simp_snmpd::accesslist`](#simp_snmpd--accesslist): parse the access hash and return strings that for access entries for  the snmpd.conf file  @see The SIMP user guide HOW TO: Configure SNMPD d
+* [`simp_snmpd::agent_addresses`](#simp_snmpd--agent_addresses): List the addresses in `simp_snmpd::agentaddress`, one per element
+* [`simp_snmpd::entries`](#simp_snmpd--entries): Combine a list's `*_entries` Hash with its deprecated Array parameter
 * [`simp_snmpd::firewall_list`](#simp_snmpd--firewall_list): function to return a list of protocol and ports to open in iptables for snmpd to work.
 * [`simp_snmpd::grouplist`](#simp_snmpd--grouplist): parse the group hash and return strings for group entries for  the snmpd.conf file  @see The SIMP user guide HOW TO: Configure SNMPD describe
+* [`simp_snmpd::user_plan`](#simp_snmpd--user_plan): Work out what one `v3_users_hash` entry needs done to snmpd
+* [`simp_snmpd::usmuser_match`](#simp_snmpd--usmuser_match): Build the regular expression that finds one user's `usmUser` line in `/var/lib/net-snmp/snmpd.conf`.  snmpd writes a user as `usmUser 1 3 <en
 * [`simp_snmpd::viewlist`](#simp_snmpd--viewlist): parse the view hash and return strings that for view entries for  the snmpd.conf file  @see The SIMP user guide HOW TO: Configure SNMPD descr
 
 ### Data types
 
 * [`Simp_snmpd::Authtype`](#Simp_snmpd--Authtype): SNMPv3 authentication types that this module accepts
+* [`Simp_snmpd::EntryOptions`](#Simp_snmpd--EntryOptions): Options for one entry of a list parameter
+* [`Simp_snmpd::Name`](#Simp_snmpd--Name): The name of one VACM view, group or access entry, or one `dlmod` module
+* [`Simp_snmpd::Options`](#Simp_snmpd--Options): The options that go on the `OPTIONS="..."` line of a sysconfig file
 * [`Simp_snmpd::Privtype`](#Simp_snmpd--Privtype): SNMPv3 privacy types that this module accepts
 * [`Simp_snmpd::Seclevel`](#Simp_snmpd--Seclevel): The default authentication level for the client to use in snmp.conf
 * [`Simp_snmpd::Secmodel`](#Simp_snmpd--Secmodel): type Simp_snmpd::Secmodel = Enum['usm','v1','v2c','tsm','ksm'] Right now usm is the only type suppoerted by this module. If you want to use a
+* [`Simp_snmpd::Text`](#Simp_snmpd--Text): The value of one line in a net-snmp configuration file
+* [`Simp_snmpd::Username`](#Simp_snmpd--Username): The name of one SNMPv3 user
 * [`Simp_snmpd::V3user`](#Simp_snmpd--V3user): Settings for one user in `simp_snmpd::v3_users_hash`  Every key is optional. A password that is missing, or set to `undef` or `UNDEF`, is gen
 * [`Simp_snmpd::Vacmlevel`](#Simp_snmpd--Vacmlevel): The default type to use in VACM access directives
 
 ## Classes
 
 ### <a name="simp_snmpd"></a>`simp_snmpd`
+
+A bare `include simp_snmpd` installs the net-snmp package and changes
+nothing else. Every setting below is opt in, and every one can be set,
+left alone or removed on its own:
+
+* `undef` (the default) leaves whatever is on the system as it is.
+* A value sets it.
+* `absent` removes it, where the parameter says so.
+
+This module does not own `snmpd.conf`. It edits only the lines it manages and
+leaves the rest of the file, including the package's defaults and anything an
+administrator added, alone. The `simp:defaults` compliance profile restores the
+configuration earlier versions wrote.
 
 * This module does not configure the snmptrap service.
 
@@ -57,17 +90,12 @@ SIMP parameters used
     * snmpd for options.
   * man
     * snmpd  in the LISTENING ADDRESSES section for more details.
-An array of listening addresses for the snmpd to listen on.
-This array is also used by the config/firewall.pp to open ports if iptables
-is being used.
   * man
-    * snmpd.conf AGENT BEHAVIOR section for more information on the
-This  setting  disables  the  log  messages  for
-accepted connections. Denied connections will still be logged.
+    * snmpd.conf AGENT BEHAVIOR section for more information
   * man
-    * snmpd.conf AGENT BEHAVIOR section for more information on the
+    * snmpd.conf AGENT BEHAVIOR section for more information
   * man
-    * snmpd.conf AGENT BEHAVIOR section for more information on the
+    * snmpd.conf AGENT BEHAVIOR section for more information
   * man
     * snmpd.conf  SNMPv3 with the User-based Security Model (USM) section
 
@@ -76,7 +104,9 @@ accepted connections. Denied connections will still be logged.
 The following parameters are available in the `simp_snmpd` class:
 
 * [`ensure`](#-simp_snmpd--ensure)
+* [`package_name`](#-simp_snmpd--package_name)
 * [`manage_client`](#-simp_snmpd--manage_client)
+* [`client_package_name`](#-simp_snmpd--client_package_name)
 * [`package_ensure`](#-simp_snmpd--package_ensure)
 * [`version`](#-simp_snmpd--version)
 * [`snmp_basedir`](#-simp_snmpd--snmp_basedir)
@@ -95,6 +125,7 @@ The following parameters are available in the `simp_snmpd` class:
 * [`snmptrapd_options`](#-simp_snmpd--snmptrapd_options)
 * [`snmpd_options`](#-simp_snmpd--snmpd_options)
 * [`agentaddress`](#-simp_snmpd--agentaddress)
+* [`default_community`](#-simp_snmpd--default_community)
 * [`do_not_log_tcpwrappers`](#-simp_snmpd--do_not_log_tcpwrappers)
 * [`maxgetbulkrepeats`](#-simp_snmpd--maxgetbulkrepeats)
 * [`maxgetbulkresponses`](#-simp_snmpd--maxgetbulkresponses)
@@ -113,6 +144,7 @@ The following parameters are available in the `simp_snmpd` class:
 * [`rsync_dlmod`](#-simp_snmpd--rsync_dlmod)
 * [`rsync_dlmod_dir`](#-simp_snmpd--rsync_dlmod_dir)
 * [`dlmods`](#-simp_snmpd--dlmods)
+* [`dlmods_entries`](#-simp_snmpd--dlmods_entries)
 * [`rsync_mibs`](#-simp_snmpd--rsync_mibs)
 * [`rsync_mibs_dir`](#-simp_snmpd--rsync_mibs_dir)
 * [`v3_users_hash`](#-simp_snmpd--v3_users_hash)
@@ -141,18 +173,38 @@ The following parameters are available in the `simp_snmpd` class:
 Data type: `Enum['present','absent']`
 
 present (default) will install files and packages
-absent  make sure they are not installed.
+absent  make sure they are not installed. A service whose
+`snmpd_service_ensure`, `snmpd_service_startatboot`,
+`trap_service_ensure` or `trap_service_startatboot` is set is stopped and
+disabled before the package is removed.
 
 Default value: `'present'`
+
+##### <a name="-simp_snmpd--package_name"></a>`package_name`
+
+Data type: `String[1]`
+
+The net-snmp package, which is all a bare `include` installs.
+
+Default value: `'net-snmp'`
 
 ##### <a name="-simp_snmpd--manage_client"></a>`manage_client`
 
 Data type: `Boolean`
 
-tell puppet snmp to manage client.
-install the net-simp-utils.  These are command line utilities.
+Install the client utilities (`client_package_name`) and set the client
+defaults in `snmp.conf` (`defVersion`, `defSecurityModel`,
+`defSecurityLevel`, `defAuthType`, `defPrivType` and `mibdirs`).
 
 Default value: `false`
+
+##### <a name="-simp_snmpd--client_package_name"></a>`client_package_name`
+
+Data type: `String[1]`
+
+The package with the client command line utilities.
+
+Default value: `'net-snmp-utils'`
 
 ##### <a name="-simp_snmpd--package_ensure"></a>`package_ensure`
 
@@ -177,7 +229,8 @@ Default value: `3`
 
 Data type: `StdLib::AbsolutePath`
 
-Base directory for snmp configuration files
+Base directory for snmp configuration files. The package owns it, so this
+module never manages the directory itself.
 
 Default value: `'/etc/snmp'`
 
@@ -193,7 +246,8 @@ Default value: `'/var/log/snmpd.log'`
 
 Data type: `StdLib::AbsolutePath`
 
-Location of the snmpd daemon configuration file
+Location of the snmpd daemon configuration file. Only the lines this
+module manages are edited, in place.
 
 Default value: `"${simp_snmpd::snmp_basedir}/snmpd.conf"`
 
@@ -201,8 +255,10 @@ Default value: `"${simp_snmpd::snmp_basedir}/snmpd.conf"`
 
 Data type: `StdLib::AbsolutePath`
 
-Directory of *.conf files which include snmpd directives.  Puppet manages
-the files that this module creates in it.
+Directory of *.conf files which include snmpd directives, one file per view,
+group, access and dlmod entry. Puppet manages the files that this module
+creates in it. The directory and its `includeDir` line are added only when
+an entry is present or `purge_simp_snmpd_dir` is set.
 
 Default value: `"${simp_snmpd::snmp_basedir}/simp_snmpd.d"`
 
@@ -240,35 +296,41 @@ Default value: `"${simp_snmpd::snmp_basedir}/snmpd.d"`
 
 ##### <a name="-simp_snmpd--snmpd_service_ensure"></a>`snmpd_service_ensure`
 
-Data type: `Enum['stopped', 'running']`
+Data type: `Optional[Enum['stopped', 'running']]`
 
-Set the snmpd daemon service to stopped or running
+Set the snmpd daemon service to stopped or running. Left unset, this
+module doesn't manage the service: configuration changes are written to
+disk, and the running snmpd keeps its old configuration until it is
+restarted. The service is managed if either this or
+`snmpd_service_startatboot` is set.
 
-Default value: `'running'`
+Default value: `undef`
 
 ##### <a name="-simp_snmpd--snmpd_service_startatboot"></a>`snmpd_service_startatboot`
 
-Data type: `Boolean`
+Data type: `Optional[Boolean]`
 
-Start the snmpd service at boot
+Start the snmpd service at boot. Left unset, the setting is not managed.
 
-Default value: `true`
+Default value: `undef`
 
 ##### <a name="-simp_snmpd--trap_service_ensure"></a>`trap_service_ensure`
 
-Data type: `Enum['stopped', 'running']`
+Data type: `Optional[Enum['stopped', 'running']]`
 
-Set the snmptrap daemon service to stopped or running
+Set the snmptrap daemon service to stopped or running. Left unset, the
+service is not managed. The service is managed if either this or
+`trap_service_startatboot` is set.
 
-Default value: `'stopped'`
+Default value: `undef`
 
 ##### <a name="-simp_snmpd--trap_service_startatboot"></a>`trap_service_startatboot`
 
-Data type: `Boolean`
+Data type: `Optional[Boolean]`
 
-Start the snmptrap service at boot
+Start the snmptrap service at boot. Left unset, the setting is not managed.
 
-Default value: `false`
+Default value: `undef`
 
 ##### <a name="-simp_snmpd--trap_service_config"></a>`trap_service_config`
 
@@ -292,76 +354,105 @@ Default value: `"${simp_snmpd::snmp_basedir}/snmptrapd.d"`
 
 ##### <a name="-simp_snmpd--snmptrapd_options"></a>`snmptrapd_options`
 
-Data type: `Optional[String]`
+Data type: `Optional[Simp_snmpd::Options]`
 
-Options to pass to the trap daemon on start up.
+Options to pass to the trap daemon on start up. Written as `OPTIONS` in
+`/etc/sysconfig/snmptrapd`. `absent` removes the line.
 
 Default value: `undef`
 
 ##### <a name="-simp_snmpd--snmpd_options"></a>`snmpd_options`
 
-Data type: `String`
+Data type: `Optional[Simp_snmpd::Options]`
 
-The options passed to the snmpd daemon at start up.
-The default sends info through critical to local6.
+The options passed to the snmpd daemon at start up. Written as `OPTIONS`
+in `/etc/sysconfig/snmpd`. `absent` removes the line, which returns snmpd
+to the unit's own default. The `simp:defaults` profile sends info through
+critical to local6.
 
-Default value: `'-LS0-6d'`
+Default value: `undef`
 
 ##### <a name="-simp_snmpd--agentaddress"></a>`agentaddress`
 
-Data type: `Array[String]`
+Data type: `Optional[Variant[Array[Pattern[/\A[^\s,]+(,[^\s,]+)*\z/]], Enum['absent']]]`
 
+An array of listening addresses for the snmpd to listen on, written as one
+comma-separated `agentaddress` line. An element may itself hold several
+addresses separated by commas. `absent` removes the line. An empty array
+writes no line, as `undef` does. When it is unset, empty or `absent`, the
+firewall rules open snmpd's default, `udp:161`.
+This array is also used by the config/firewall.pp to open ports if iptables
+is being used.
 
+Default value: `undef`
 
-Default value: `['udp:127.0.0.1:161']`
+##### <a name="-simp_snmpd--default_community"></a>`default_community`
+
+Data type: `Optional[Enum['absent']]`
+
+The package's `snmpd.conf` ships a `public` community: a `com2sec` line for
+`notConfigUser` and `group` lines that put it in `notConfigGroup`. Earlier
+releases of this module also wrote `rocommunity public` and
+`rocommunity6 public` lines. Set this to `absent` to remove all of them.
+Unset leaves them. (The EL10 package does not ship the first three, so
+`absent` removes only the `rocommunity` lines there.)
+
+Default value: `undef`
 
 ##### <a name="-simp_snmpd--do_not_log_tcpwrappers"></a>`do_not_log_tcpwrappers`
 
-Data type: `Enum['yes','no']`
+Data type: `Optional[Enum['yes','no','absent']]`
 
+`dontLogTCPWrappersConnects`. This setting disables the log messages for
+accepted connections. Denied connections will still be logged. `absent`
+removes the line.
 
-
-Default value: `'no'`
+Default value: `undef`
 
 ##### <a name="-simp_snmpd--maxgetbulkrepeats"></a>`maxgetbulkrepeats`
 
-Data type: `Integer`
+Data type: `Optional[Variant[Integer, Enum['absent']]]`
 
-Sets the maximum number of responses allowed for a single variable in a getbulk request
+Sets the maximum number of responses allowed for a single variable in a
+getbulk request. `absent` removes the line.
 
-Default value: `100`
+Default value: `undef`
 
 ##### <a name="-simp_snmpd--maxgetbulkresponses"></a>`maxgetbulkresponses`
 
-Data type: `Integer`
+Data type: `Optional[Variant[Integer, Enum['absent']]]`
 
 Sets the maximum number of responses allowed for a getbulk request.
+`absent` removes the line.
 
-Default value: `100`
+Default value: `undef`
 
 ##### <a name="-simp_snmpd--leave_pidfile"></a>`leave_pidfile`
 
-Data type: `Enum['yes','no']`
+Data type: `Optional[Enum['yes','no','absent']]`
 
-Leave the pid file when snmpd exits
+Leave the pid file when snmpd exits. `absent` removes the line.
 
-Default value: `'no'`
+Default value: `undef`
 
 ##### <a name="-simp_snmpd--service_config_perms"></a>`service_config_perms`
 
-Data type: `Stdlib::Filemode`
+Data type: `Optional[Stdlib::Filemode]`
 
-permissions on the configuration files
+When set, the mode of `snmpd.conf` and `snmptrapd.conf`. The drop-in files
+this module writes use it too, and `0600` when it is not set.
 
-Default value: `'0600'`
+Default value: `undef`
 
 ##### <a name="-simp_snmpd--service_config_dir_perms"></a>`service_config_dir_perms`
 
-Data type: `Stdlib::Filemode`
+Data type: `Optional[Stdlib::Filemode]`
 
-permissions on the configuration directories
+When set, the mode of `snmp_basedir`. The `simp_snmpd_dir` and
+`user_snmpd_dir` directories this module creates use it too, and `0750`
+when it is not set.
 
-Default value: `'0750'`
+Default value: `undef`
 
 ##### <a name="-simp_snmpd--service_config_dir_owner"></a>`service_config_dir_owner`
 
@@ -399,7 +490,8 @@ Default value: `false`
 
 Data type: `Optional[Integer]`
 
-The uid used when creating the service_config_dir_owner
+The uid used when creating the service_config_dir_owner. When set, snmpd
+also drops to it with `agentuser`.
 
 Default value: `undef`
 
@@ -407,7 +499,8 @@ Default value: `undef`
 
 Data type: `Optional[Integer]`
 
-The gid used when creating the service_config_dir_group
+The gid used when creating the service_config_dir_group. When set, snmpd
+also drops to it with `agentgroup`.
 
 Default value: `undef`
 
@@ -455,9 +548,26 @@ Default value: `'/usr/lib64/snmp'`
 
 Data type: `Optional[Array[String]]`
 
-List of modules to load into snmpd from the rsync_dlmod directory
+Deprecated: use `dlmods_entries`. A list of modules to load into snmpd
+from the rsync_dlmod directory. While it is set it still applies, and its
+entries are applied after `dlmods_entries`. A `--name` entry removes the
+module `name`.
 
 Default value: `undef`
+
+##### <a name="-simp_snmpd--dlmods_entries"></a>`dlmods_entries`
+
+Data type: `Hash[String[1], Simp_snmpd::EntryOptions]`
+
+The modules to load into snmpd from the `rsync_dlmod` directory, each
+mapped to its options. `{}` loads it. Each module is its own file in
+`simp_snmpd_dir`, and does not depend on `rsync_dlmod`.
+
+Options:
+
+* **:ensure** `Enum['present', 'absent']`: `absent` removes the module's file. Defaults to `present`.
+
+Default value: `{}`
 
 ##### <a name="-simp_snmpd--rsync_mibs"></a>`rsync_mibs`
 
@@ -481,34 +591,45 @@ Default value: `'/usr/share/snmp'`
 Data type: `Hash[String[1], Optional[Simp_snmpd::V3user]]`
 
 A hash of users to create for USM access. Each user name maps to a
-`Simp_snmpd::V3user`, or to nothing (`~`) to leave out a user that a lower
-Hiera layer defines. Also see README for details
+`Simp_snmpd::V3user`, or to nothing (`~`) to leave a user that a lower
+Hiera layer defines unmanaged. `ensure => absent` removes a user from snmpd.
+Also see README for details
 
-Default value: `{ 'snmp_ro' => { 'authtype' => 'SHA', 'privtype' => 'AES' }, 'snmp_rw' => { 'authtype' => 'SHA', 'privtype' => 'AES' } }`
+Default value: `{}`
 
 ##### <a name="-simp_snmpd--view_hash"></a>`view_hash`
 
 Data type: `Hash`
 
-Hash of views to create for VACM
+Hash of views to create for VACM. Each is written to its own file in
+`simp_snmpd_dir`. `ensure => absent` removes the view's file. For each
+entry, any `view` line of that name in `snmpd.conf`, where earlier releases
+wrote them, is removed.
 
-Default value: `{ 'systemview' => { 'included' => ['.1.3.6.1.2.1.1', '.1.3.6.1.2.1.25.1.1'] }, 'iso1' => { 'included' => ['.1'] } }`
+Default value: `{}`
 
 ##### <a name="-simp_snmpd--group_hash"></a>`group_hash`
 
 Data type: `Hash`
 
-Hash of groups to create for VACM
+Hash of groups to create for VACM. Each is written to its own file in
+`simp_snmpd_dir`. `ensure => absent` removes the group's file. For each
+entry, any `group` line of that name in `snmpd.conf` is removed.
 
-Default value: `{ 'readonly_group' => { 'secname' => ['snmp_ro'] }, 'readwrite_group' => { 'secname' => ['snmp_rw'] } }`
+Default value: `{}`
 
 ##### <a name="-simp_snmpd--access_hash"></a>`access_hash`
 
 Data type: `Hash`
 
-Hash of access entrys to create for VACM.
+Hash of access entrys to create for VACM. Each is written to its own file
+in `simp_snmpd_dir`. `ensure => absent` removes the entry's file. An
+`access` line starts with the group it applies to, so for each group an
+entry names in `groups`, any `access` line for it in `snmpd.conf` is
+removed. An entry with `ensure => absent` must name its `groups`, so the
+lines for them can be removed.
 
-Default value: `{ 'readaccess' => { 'view' => { 'read' => 'systemview' }, 'groups' => ['readonly_group'] }, 'systemwrite' => { 'view' => { 'read' => 'iso1', 'write' => 'systemview' }, 'groups' => ['readwrite_group'] } }`
+Default value: `{}`
 
 ##### <a name="-simp_snmpd--defauthtype"></a>`defauthtype`
 
@@ -582,35 +703,35 @@ Default value: `undef`
 
 ##### <a name="-simp_snmpd--location"></a>`location`
 
-Data type: `String`
+Data type: `Optional[Simp_snmpd::Text]`
 
-sets sysLocation in snmp
+sets sysLocation in snmp. `absent` removes the line.
 
-Default value: `'Unknown'`
+Default value: `undef`
 
 ##### <a name="-simp_snmpd--sysname"></a>`sysname`
 
-Data type: `String`
+Data type: `Optional[Simp_snmpd::Text]`
 
-sets sysName in snmp
+sets sysName in snmp. `absent` removes the line.
 
-Default value: `$facts['networking']['fqdn']`
+Default value: `undef`
 
 ##### <a name="-simp_snmpd--contact"></a>`contact`
 
-Data type: `String`
+Data type: `Optional[Simp_snmpd::Text]`
 
-sets sysContact in snmp
+sets sysContact in snmp. `absent` removes the line.
 
-Default value: `"root@${facts['networking']['fqdn']}"`
+Default value: `undef`
 
 ##### <a name="-simp_snmpd--services"></a>`services`
 
-Data type: `Integer`
+Data type: `Optional[Variant[Integer, Enum['absent']]]`
 
-sets sysServices in snmp
+sets sysServices in snmp. `absent` removes the line.
 
-Default value: `72`
+Default value: `undef`
 
 ##### <a name="-simp_snmpd--fips"></a>`fips`
 
@@ -626,9 +747,9 @@ Default value: `undef`
 Data type: `Boolean`
 
 Whether include modules that will use agentaddress array to open ports in
-iptables.
+iptables. The `simp:defaults` profile follows `simp_options::firewall`.
 
-Default value: `simplib::lookup('simp_options::firewall', { 'default_value' => false })`
+Default value: `false`
 
 ##### <a name="-simp_snmpd--trusted_nets"></a>`trusted_nets`
 
@@ -655,14 +776,6 @@ snmp messages to /var/log/snmpd.log and set up log rotation.
 
 Default value: `simplib::lookup('simp_options::logrotate', { 'default_value' => false })`
 
-### <a name="simp_snmpd--config"></a>`simp_snmpd::config`
-
-Configure the SNMPD service
-
-### <a name="simp_snmpd--config--agent"></a>`simp_snmpd::config::agent`
-
-Set up sensible agent defaults
-
 ### <a name="simp_snmpd--config--firewall"></a>`simp_snmpd::config::firewall`
 
 For anything in the `$listenagent` array, it will determine if ports on the
@@ -676,37 +789,168 @@ firewall need to be opened.
 
 Ensures that appropriate logging rules are defined
 
+### <a name="simp_snmpd--config--users"></a>`simp_snmpd::config::users`
+
+Replaces `snmp::snmpv3_user`, which compared only the key hashes, so a
+change of authentication or privacy type with the same passwords was missed,
+and which declared snmpd's service, its sysconfig and its main configuration
+file for itself.
+
+When any user needs a change, snmpd is stopped, the lines are edited, and
+snmpd is started again if it was running. A marker file records the stop, so
+a run that fails in between is followed by one that starts snmpd.
+
 ### <a name="simp_snmpd--install"></a>`simp_snmpd::install`
 
-* Set defaults in snmp.conf
-* Disable v2 setup
+A bare `include simp_snmpd` declares only the package.
 
 ### <a name="simp_snmpd--install--snmpduser"></a>`simp_snmpd::install::snmpduser`
 
 Create systems users for running snmpd daemon
 and owning the snmpd files
 
-### <a name="simp_snmpd--install--vacmusers"></a>`simp_snmpd::install::vacmusers`
-
-Create v3 users from user hash
-
-#### Parameters
-
-The following parameters are available in the `simp_snmpd::install::vacmusers` class:
-
-* [`daemon`](#-simp_snmpd--install--vacmusers--daemon)
-
-##### <a name="-simp_snmpd--install--vacmusers--daemon"></a>`daemon`
-
-Data type: `Enum['snmpd','snmptrapd']`
-
-The daemon that the users is meant to access.
-
-Default value: `'snmpd'`
-
 ### <a name="simp_snmpd--rsync"></a>`simp_snmpd::rsync`
 
 Set up MIBs in rsync
+
+### <a name="simp_snmpd--service"></a>`simp_snmpd::service`
+
+Every configuration resource notifies this class. With neither service
+parameter set it declares nothing, so a change is written to disk and the
+running daemon keeps its old configuration until an administrator restarts
+it.
+
+## Defined types
+
+### <a name="simp_snmpd--config--entry"></a>`simp_snmpd::config::entry`
+
+Each entry is its own file in `simp_snmpd_dir`, so setting, changing or
+removing one entry never touches another, or any file this module doesn't
+own.
+
+#### Parameters
+
+The following parameters are available in the `simp_snmpd::config::entry` defined type:
+
+* [`entry_type`](#-simp_snmpd--config--entry--entry_type)
+* [`entry_name`](#-simp_snmpd--config--entry--entry_name)
+* [`ensure`](#-simp_snmpd--config--entry--ensure)
+* [`lines`](#-simp_snmpd--config--entry--lines)
+
+##### <a name="-simp_snmpd--config--entry--entry_type"></a>`entry_type`
+
+Data type: `Enum['view', 'group', 'access', 'dlmod']`
+
+The kind of entry. It is the directive that starts each line and the
+start of the file name.
+
+##### <a name="-simp_snmpd--config--entry--entry_name"></a>`entry_name`
+
+Data type: `Simp_snmpd::Name`
+
+The name of the entry. It is the rest of the file name.
+
+##### <a name="-simp_snmpd--config--entry--ensure"></a>`ensure`
+
+Data type: `Enum['present', 'absent']`
+
+`absent` removes the file.
+
+Default value: `'present'`
+
+##### <a name="-simp_snmpd--config--entry--lines"></a>`lines`
+
+Data type: `Array[String[1]]`
+
+The lines to write, without the directive.
+
+Default value: `[]`
+
+### <a name="simp_snmpd--config--setting"></a>`simp_snmpd::config::setting`
+
+Declare it only for a parameter that is set: `undef` means "leave the line
+alone". A `value` of `absent` removes the line. Only the one line is touched,
+so the rest of the file, including anything the package or an administrator
+put there, stays as it is.
+
+#### Parameters
+
+The following parameters are available in the `simp_snmpd::config::setting` defined type:
+
+* [`path`](#-simp_snmpd--config--setting--path)
+* [`key`](#-simp_snmpd--config--setting--key)
+* [`value`](#-simp_snmpd--config--setting--value)
+* [`after`](#-simp_snmpd--config--setting--after)
+* [`style`](#-simp_snmpd--config--setting--style)
+
+##### <a name="-simp_snmpd--config--setting--path"></a>`path`
+
+Data type: `Stdlib::Absolutepath`
+
+The file to edit.
+
+##### <a name="-simp_snmpd--config--setting--key"></a>`key`
+
+Data type: `String[1]`
+
+The directive, or the variable name for the `shell` style.
+
+##### <a name="-simp_snmpd--config--setting--value"></a>`value`
+
+Data type: `Variant[Integer, Simp_snmpd::Text]`
+
+The value to write, or `absent` to remove the line.
+
+##### <a name="-simp_snmpd--config--setting--after"></a>`after`
+
+Data type: `Optional[String[1]]`
+
+For the `directive` and `unique` styles: a regex for the line a new line
+is inserted after, when the key has no line yet. A key that already has a
+line is changed where it stands. With no match for this regex, the new
+line goes at the end of the file. Use it to keep a new directive above the
+`includeDir` lines this module adds at the end of `snmpd.conf`.
+
+Default value: `undef`
+
+##### <a name="-simp_snmpd--config--setting--style"></a>`style`
+
+Data type: `Enum['directive', 'unique', 'entry', 'shell']`
+
+* `directive`: `key value`. Replaces each line for the same key in place,
+  whatever its case, because net-snmp reads directive names
+  case-insensitively and, for a single-valued directive, the last one wins.
+  Every line for the key is set to this value, so a line further down the
+  file can't override it.
+* `unique`: like `directive`, but never adds a second line. Use it where a
+  repeated line is an error: snmpd refuses to start when `agentaddress`
+  names the same address twice. Lines for the key with another value are
+  removed, a repeated line is reduced to the first, and the line is added
+  if it is missing.
+* `entry`: `key value` for a directive that can repeat (`includeDir`). It
+  adds or removes only the line with this value.
+* `shell`: `key="value"`, for a sysconfig file.
+
+Default value: `'directive'`
+
+### <a name="simp_snmpd--config--user"></a>`simp_snmpd::config::user`
+
+snmpd keeps its users in `/var/lib/net-snmp/snmpd.conf`. It reads
+`createUser` lines from that file when it starts and rewrites the file, with
+the finished `usmUser` lines, when it exits. So a change is only safe while
+snmpd is stopped: `simp_snmpd::config::users` stops it first.
+
+#### Parameters
+
+The following parameters are available in the `simp_snmpd::config::user` defined type:
+
+* [`plan`](#-simp_snmpd--config--user--plan)
+
+##### <a name="-simp_snmpd--config--user--plan"></a>`plan`
+
+Data type: `Hash`
+
+What to do, from `simp_snmpd::user_plan`.
 
 ## Functions
 
@@ -745,6 +989,57 @@ The default Security model to use if that entry is not defined in the hash entry
 Data type: `String`
 
 The default Security level to use if that entry is not defined in the hash entry
+
+### <a name="simp_snmpd--agent_addresses"></a>`simp_snmpd::agent_addresses`
+
+Type: Puppet Language
+
+An element may hold several addresses separated by commas, which is how
+snmpd reads the line, and earlier releases passed such an element through
+as it was written.
+
+#### `simp_snmpd::agent_addresses(Optional[Variant[Array[String[1]], Enum['absent']]] $agentaddress)`
+
+An element may hold several addresses separated by commas, which is how
+snmpd reads the line, and earlier releases passed such an element through
+as it was written.
+
+Returns: `Array[String[1]]` Each address on its own. Empty when the parameter is unset, `absent`, or
+an empty Array.
+
+##### `agentaddress`
+
+Data type: `Optional[Variant[Array[String[1]], Enum['absent']]]`
+
+The value of `simp_snmpd::agentaddress`.
+
+### <a name="simp_snmpd--entries"></a>`simp_snmpd::entries`
+
+Type: Puppet Language
+
+Returns each entry mapped to its `ensure`. Array entries are applied last,
+as `present`, so a site's old data still wins. An entry written as
+`--entry` (a Hiera knockout that reached the class) becomes `absent`.
+
+#### `simp_snmpd::entries(Hash[String[1], Simp_snmpd::EntryOptions] $entries, Array[String[1]] $legacy = [])`
+
+Returns each entry mapped to its `ensure`. Array entries are applied last,
+as `present`, so a site's old data still wins. An entry written as
+`--entry` (a Hiera knockout that reached the class) becomes `absent`.
+
+Returns: `Hash[String[1], Enum['present', 'absent']]`
+
+##### `entries`
+
+Data type: `Hash[String[1], Simp_snmpd::EntryOptions]`
+
+The Hash of entry to its options.
+
+##### `legacy`
+
+Data type: `Array[String[1]]`
+
+The deprecated Array parameter.
 
 ### <a name="simp_snmpd--firewall_list"></a>`simp_snmpd::firewall_list`
 
@@ -796,6 +1091,76 @@ Data type: `String`
 
 The default Security model to use if that entry is not defined in the hash entry
 
+### <a name="simp_snmpd--user_plan"></a>`simp_snmpd::user_plan`
+
+Type: Puppet Language
+
+Resolves the user's types and passwords, then compares them with the user
+snmpd already has (the `snmpv3_user` fact). The comparison covers the
+protocols as well as the key hashes, so changing only the authentication or
+privacy type, with the same passwords, is noticed.
+
+#### `simp_snmpd::user_plan(Simp_snmpd::Username $username, Simp_snmpd::V3user $settings, Hash $known)`
+
+Resolves the user's types and passwords, then compares them with the user
+snmpd already has (the `snmpv3_user` fact). The comparison covers the
+protocols as well as the key hashes, so changing only the authentication or
+privacy type, with the same passwords, is noticed.
+
+Returns: `Hash` `action` is `create`, `remove` or `none`. `absent` is true for a user
+that is to be removed, whether or not snmpd has it yet: a `createUser`
+line left in the file would bring it back when snmpd next starts. For
+`create` it also holds `create_line`, the `createUser` line as a
+Sensitive.
+
+##### `username`
+
+Data type: `Simp_snmpd::Username`
+
+The user.
+
+##### `settings`
+
+Data type: `Simp_snmpd::V3user`
+
+The user's entry in `simp_snmpd::v3_users_hash`.
+
+##### `known`
+
+Data type: `Hash`
+
+The `snmpv3_user` fact: the users snmpd already has.
+
+### <a name="simp_snmpd--usmuser_match"></a>`simp_snmpd::usmuser_match`
+
+Type: Ruby 4.x API
+
+Build the regular expression that finds one user's `usmUser` line in
+`/var/lib/net-snmp/snmpd.conf`.
+
+snmpd writes a user as
+`usmUser 1 3 <engine ID> <name> <security name> NULL <auth OID> <auth key> <priv OID> <priv key> ""`.
+It writes the name as a hex string (`0x736e6d705f726f` for `snmp_ro`), and
+the `snmpv3_user` fact accepts a quoted name as well, so this matches both.
+
+#### `simp_snmpd::usmuser_match(String[1] $username)`
+
+Build the regular expression that finds one user's `usmUser` line in
+`/var/lib/net-snmp/snmpd.conf`.
+
+snmpd writes a user as
+`usmUser 1 3 <engine ID> <name> <security name> NULL <auth OID> <auth key> <priv OID> <priv key> ""`.
+It writes the name as a hex string (`0x736e6d705f726f` for `snmp_ro`), and
+the `snmpv3_user` fact accepts a quoted name as well, so this matches both.
+
+Returns: `String` A regular expression, as a String, for use as a `file_line` `match`.
+
+##### `username`
+
+Data type: `String[1]`
+
+The SNMPv3 user name.
+
 ### <a name="simp_snmpd--viewlist"></a>`simp_snmpd::viewlist`
 
 Type: Ruby 4.x API
@@ -828,6 +1193,28 @@ SNMPv3 authentication types that this module accepts
 
 Alias of `Enum['SHA', 'SHA-256']`
 
+### <a name="Simp_snmpd--EntryOptions"></a>`Simp_snmpd::EntryOptions`
+
+An empty Hash means `{ ensure => present }`. New options are added here
+as Optional keys, so existing data keeps validating.
+
+Alias of `Struct[{ Optional['ensure'] => Enum['present', 'absent'] }]`
+
+### <a name="Simp_snmpd--Name"></a>`Simp_snmpd::Name`
+
+The name is part of a file name under `simp_snmpd_dir` and one word of the
+line written to it, so it can't hold a path separator, whitespace, a double
+quote or a backslash, and can't start with `#` or `'`. Any other character is
+accepted, as it was by earlier releases.
+
+Alias of `Pattern[/\A[^\s\/"'#\\][^\s\/"\\]*\z/]`
+
+### <a name="Simp_snmpd--Options"></a>`Simp_snmpd::Options`
+
+One line, and no double quote, which would end the value early.
+
+Alias of `Pattern[/\A[^"\r\n]+\z/]`
+
 ### <a name="Simp_snmpd--Privtype"></a>`Simp_snmpd::Privtype`
 
 SNMPv3 privacy types that this module accepts
@@ -848,20 +1235,38 @@ If you want to use another type, use the puppet/snmp module directly
 
 Alias of `Enum['usm']`
 
+### <a name="Simp_snmpd--Text"></a>`Simp_snmpd::Text`
+
+One line only: a newline would let a value add configuration directives.
+
+Alias of `Pattern[/\A[^\r\n]+\z/]`
+
+### <a name="Simp_snmpd--Username"></a>`Simp_snmpd::Username`
+
+The name is written, unquoted, on the `createUser` line that snmpd reads, so
+it has to be a name snmpd reads back as the same string. It can't hold
+whitespace, a double quote or a backslash, can't start with `#` (a comment)
+or `'` (which opens a quoted word that runs to the end of the line), and
+can't be `-e`, which snmpd reads as the engine ID option. Any other
+character is accepted.
+
+Alias of `Pattern[/\A(?!-e\z)[^\s"'#\\][^\s"\\]*\z/]`
+
 ### <a name="Simp_snmpd--V3user"></a>`Simp_snmpd::V3user`
 
 Settings for one user in `simp_snmpd::v3_users_hash`
 
 Every key is optional. A password that is missing, or set to `undef` or
 `UNDEF`, is generated with `simplib::passgen`. net-snmp requires passwords of
-at least 8 characters.
+at least 8 characters. `ensure => absent` removes the user from snmpd.
 
 Alias of
 
 ```puppet
 Struct[{
-  Optional['authpass'] => Optional[Variant[Enum['undef','UNDEF'], String[8]]],
-  Optional['privpass'] => Optional[Variant[Enum['undef','UNDEF'], String[8]]],
+  Optional['ensure']   => Enum['present', 'absent'],
+  Optional['authpass'] => Optional[Variant[Enum['undef','UNDEF'], String[8], Sensitive[String[8]]]],
+  Optional['privpass'] => Optional[Variant[Enum['undef','UNDEF'], String[8], Sensitive[String[8]]]],
   Optional['authtype'] => Optional[Simp_snmpd::Authtype],
   Optional['privtype'] => Optional[Simp_snmpd::Privtype],
 }]

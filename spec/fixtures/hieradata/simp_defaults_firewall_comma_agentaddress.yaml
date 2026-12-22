@@ -1,0 +1,7 @@
+---
+compliance_engine::enforcement:
+  - simp:defaults
+simp_options::firewall: true
+simp_snmpd::agentaddress:
+  - 'udp:10.0.0.1:161,tcp:10.0.0.1:162'
+iptables::backend: iptables

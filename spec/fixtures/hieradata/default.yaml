@@ -1,0 +1,2 @@
+---
+simp_options::trusted_nets: ['192.168.122.0/24']

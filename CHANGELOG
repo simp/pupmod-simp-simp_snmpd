@@ -1,4 +1,56 @@
 * Wed Dec 16 2026 Hazel Caballero <hazel@sicura.us> - 5.0.0
+- BREAKING: A bare `include simp_snmpd` now only installs `net-snmp`. It no
+  longer manages the `snmpd` and `snmptrapd` services, rewrites `snmpd.conf`,
+  or creates the default users, views, groups and access rules. Each setting
+  below is `undef` by default and is only managed when set, and `'absent'`
+  removes it: `snmpd_service_ensure`, `snmpd_service_startatboot`,
+  `trap_service_ensure`, `trap_service_startatboot`, `snmpd_options`,
+  `agentaddress`, `do_not_log_tcpwrappers`, `maxgetbulkrepeats`,
+  `maxgetbulkresponses`, `leave_pidfile`, `location`, `contact`, `services` and
+  `sysname`. `v3_users_hash`, `view_hash`, `group_hash` and `access_hash` are
+  empty. To get the previous behavior, enforce the new `simp:defaults`
+  compliance_engine profile with `compliance_engine::enforcement:
+  ['simp:defaults']`. Settings in your own Hiera still win over it. Without a
+  managed service, a change reaches the running `snmpd` only when it is
+  restarted.
+- BREAKING: Stop declaring `class snmp`. This module now installs the package,
+  edits `/etc/snmp/snmpd.conf` and `/etc/sysconfig/snmpd` in place, and no
+  longer replaces them. Any `snmp::*` Hiera key and any reference to
+  `Class['snmp']` stops applying. puppet/snmp is still required, for the
+  `snmpv3_user` fact and the `snmp::snmpv3_usm_hash` function.
+- BREAKING: Write each view, group and access rule, and each dlmod, to its own
+  file in `simp_snmpd::simp_snmpd_dir` (`view_<name>.conf`, `group_<name>.conf`,
+  `access_<name>.conf`, `dlmod_<name>.conf`), instead of into `snmpd.conf`. The
+  settings that `agent.conf` held move into `snmpd.conf`, and the line of each
+  one managed is removed from `agent.conf`. `dlmod.conf`, which held every dlmod, is
+  removed when a dlmod is managed. The users, views, groups and access
+  rules merge by name across Hiera layers.
+- BREAKING: `simp_snmpd::firewall` is `false` unless set, and no longer follows
+  `simp_options::firewall`. The `simp:defaults` profile sets it to the value of
+  `simp_options::firewall`, so a site that enforces the profile needs the
+  `simp_options` module, or the key in its own Hiera.
+- BREAKING: Manage the SNMPv3 users in `/var/lib/net-snmp/snmpd.conf` here,
+  instead of through `snmp::snmpv3_user`. When a user is created, changed or
+  removed, `snmpd` is stopped, the file is edited, and `snmpd` is started again
+  if it was running. A change of authentication or privacy type is now detected
+  even when the passwords are the same.
+- BREAKING: `service_config_perms` and `service_config_dir_perms` are `undef`
+  by default, so the modes of `snmpd.conf`, `snmptrapd.conf` and `/etc/snmp` are
+  left alone. When set, they change only those modes. The files and directories
+  this module creates use `0600` and `0750` when they are `undef`.
+- Accept `ensure: absent` on a user in `simp_snmpd::v3_users_hash` and on a
+  view, group or access rule, to remove it. An access rule set to `absent` has
+  to name its `groups`, so that the lines an earlier release wrote for them
+  are found.
+- Add `simp_snmpd::dlmods_entries`, a Hash of module name to its options (the
+  new `Simp_snmpd::EntryOptions` type), where `ensure: absent` removes one.
+  Deprecate `simp_snmpd::dlmods`, which still applies after
+  `dlmods_entries`, and where a `--name` entry removes one.
+- Add `simp_snmpd::default_community`. Set it to `absent` to remove the
+  `public` community that the `net-snmp` package ships. It is left alone by
+  default. `agentaddress` can be `undef` to leave the packaged setting alone.
+- Add the `simp:defaults` compliance_engine profile, which restores the
+  behavior of 4.1.0, including `purge_simp_snmpd_dir`.
 - BREAKING: Remove `MD5` from the accepted authentication types and `DES` from
   the accepted privacy types, on every OS release. Compilation fails when
   `simp_snmpd::defauthtype`, `simp_snmpd::defprivtype`,
@@ -8,7 +60,7 @@
   change the SNMP managers that log in as those users at the same time.
 - BREAKING: Stop purging `simp_snmpd::simp_snmpd_dir` by default. Set the new
   `simp_snmpd::purge_simp_snmpd_dir` to `true` to keep deleting the files in it
-  that Puppet doesn't manage.
+  that Puppet doesn't manage. The `simp:defaults` profile sets it to `true`.
 - BREAKING: Check each user in `simp_snmpd::v3_users_hash` against the new
   `Simp_snmpd::V3user` type. Compilation fails on an unknown setting, which was
   ignored before, or a password shorter than 8 characters. Correct them in Hiera
@@ -28,8 +80,8 @@
   `MD5` and `DES` in FIPS mode. Remove it from Hiera.
 - Deprecate `simp_snmpd::system_info`, which has no effect. Remove it from
   Hiera.
-- Write every module in `simp_snmpd::dlmods` to `dlmod.conf`. Only the last one
-  was written.
+- Load every module in `simp_snmpd::dlmods` (now `simp_snmpd::dlmods_entries`).
+  Only the last one was loaded.
 - Open the right firewall ports for TLS and DTLS addresses in
   `simp_snmpd::agentaddress`: `tls` and `tlstcp` open a TCP port, and the
   default port is 10161

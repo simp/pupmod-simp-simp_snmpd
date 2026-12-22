@@ -5,327 +5,224 @@ This file provides guidance to AI agents when working with code in this reposito
 ## What this module does
 
 `simp-simp_snmpd` is a SIMP Puppet module that configures the **Net-SNMP agent
-(`snmpd`)** on Enterprise Linux, driving the upstream `puppet/snmp` module with a
-SIMP-flavoured, **SNMPv3 USM-only** opinion. It does *not* configure the
-`snmptrap` service (only puts down enough config to point the trap daemon at a
-user directory), and it explicitly refuses any protocol version other than 3
+(`snmpd`)** on Enterprise Linux with a SIMP-flavoured, **SNMPv3 USM-only**
+opinion. It doesn't configure the `snmptrapd` service beyond an optional
+`includeDir`, and it refuses any protocol version other than 3
 (`manifests/init.pp`, `types/secmodel.pp`).
 
-The core job is to translate four Hiera hashes — users, views, groups, and
-access entries — into the `snmp.conf`/`snmpd.conf` USM and VACM directives that
-`puppet/snmp` expects, generate SNMPv3 credentials, and optionally wire up the
-firewall, syslog/logrotate, and rsync integrations that a SIMP
-host normally wants. The install → config flow is a fixed chain:
+**A bare `include simp_snmpd` installs the `net-snmp` package and nothing
+else.** Every other behavior is opt-in, per setting, and every setting has three
+states:
+
+| Value | Effect |
+|-------|--------|
+| `undef` (the default) | not managed: whatever is on the system stays |
+| a value | set |
+| `'absent'` (or `false`) | removed |
+
+The previous defaults live in the `simp:defaults` compliance_engine profile
+(`SIMP/compliance_profiles/`). Enforcing it with
+`compliance_engine::enforcement: ['simp:defaults']` restores the 4.1.0 behavior,
+including `purge_simp_snmpd_dir: true`. Site Hiera outranks the profile.
+
+The module doesn't declare `class snmp` (puppet/snmp). It still depends on
+puppet/snmp for the `snmpv3_user` fact and the `snmp::snmpv3_usm_hash` function.
+
+## Structure
 
 ```
-Class['simp_snmpd::install'] -> Class['simp_snmpd::config'] ~> Service['snmpd']
+Class['simp_snmpd::install'] -> Class['simp_snmpd::config'] ~> Class['simp_snmpd::service']
 ```
 
-(`manifests/init.pp`), with `simp_snmpd::rsync` appended after `config`
-when either rsync toggle is on (`init.pp`).
+(`manifests/init.pp`). `simp_snmpd::rsync` is added after `config` when
+`rsync_dlmod` or `rsync_mibs` is set. The service class is always declared and is
+empty unless a service parameter is set, so the relationships are safe on a bare
+include.
 
-### Business logic
+- **`simp_snmpd` (`init.pp`)** — public class. Calls `deprecation()` for `fips`,
+  `system_info` and `dlmods`. Any `version` other than 3 emits a `notify`.
+- **`simp_snmpd::install`** — checks `defprivtype` against `supported_privtypes`,
+  declares the package, and includes `install::snmpduser` when the config owner
+  user or group is managed.
+- **`simp_snmpd::config`** — everything that edits configuration:
+  - single-valued `snmpd.conf` directives (`location`, `contact`, `services`,
+    `sysname`, `do_not_log_tcpwrappers`, `maxgetbulk*`, `leave_pidfile`,
+    `snmpd_uid`, `snmpd_gid`) and `agentaddress`, each through
+    `simp_snmpd::config::setting`;
+  - `default_community => absent`, which removes the packaged `com2sec`/`group`
+    lines for the `public` community;
+  - `snmpd_options` and `snmptrapd_options` in `/etc/sysconfig/*`;
+  - one drop-in file per view, group, access rule and dlmod in
+    `simp_snmpd_dir`, through `simp_snmpd::config::entry`;
+  - the `includeDir` lines;
+  - the optional client package and `snmp.conf` defaults;
+  - removal of the stale 4.1.0 `agent.conf` and `dlmod.conf`;
+  - the users (`config::users`), firewall and logging classes.
+- **`simp_snmpd::service`** — `snmpd` and `snmptrapd` Services, declared only
+  when the `*_service_ensure` or `*_service_startatboot` parameter is set.
+- **`simp_snmpd::rsync`** — dlmod and MIB rsync. Not private.
+- **`simp_snmpd::install::snmpduser`** — creates the config owner user and group
+  when they aren't `root`.
 
-The public entry class is `simp_snmpd`. `simp_snmpd::install` and `simp_snmpd::rsync` are also **not** `assert_private()`'d; every other class is (see the Gotchas section for the list). `simp_snmpd::install::vacmusers` is a
-private *parameterized* class (it takes a `$daemon`), and the four functions plus
-types are the data-transformation layer.
+### Settings (`manifests/config/setting.pp`)
 
-- **`simp_snmpd` (`manifests/init.pp`)** — Public class. Four **required,
-  defaultless** `Hash` parameters — `$v3_users_hash`, `$view_hash`,
-  `$group_hash`, `$access_hash` (`init.pp`) — are supplied from module
-  data (`data/common.yaml`) and merged by top-level key (all four have
-  `merge: strategy: hash` `lookup_options`, `data/common.yaml`): a higher
-  layer's entry replaces a lower layer's entry whole. `$snmpd_options` is likewise
-  required and comes from data (`data/common.yaml` → `'-LS0-6d'`). Version-gates
-  on `$version == 3`: any other value just emits a `notify` telling you to use
-  `puppet/snmp` directly (`init.pp`). The seven `simp_options::*` defaults
-  are the config seam (see the table below).
+One `file_line` per setting, always `require => Package[...]` for noop-safety.
+`style` picks the match:
 
-- **`simp_snmpd::install` (`manifests/install.pp`)** — Runs *before* config.
-  Key behaviours:
-  - **Privacy type check** (`install.pp`): `fail()`s when `$defprivtype` is not
-    in `$supported_privtypes`. (The same check is repeated per-user in
-    `vacmusers`, see below.)
-  - **includeDir wiring** (`install.pp`): always adds `includeDir
-    ${simp_snmpd_dir}`; when `$include_userdir` is true it *also* creates and
-    includes `${user_snmpd_dir}`. Order matters — "last one wins", so the
-    user directory is listed after the SIMP directory so operators can override
-    SIMP's files (`install.pp`).
-  - Manages `${simp_snmpd_dir}` (`install.pp`). It is recursed and purged only
-    when `$purge_simp_snmpd_dir` is true (default false).
-  - `manage_client` (`install.pp`): when true, seeds `snmp.conf` client
-    defaults (`defVersion`/`defSecurityModel`/`defSecurityLevel`/`defAuthType`/
-    `defPrivType`/`mibdirs`). When false, `$_snmp_config = []` and the class
-    creates `${snmp_basedir}` itself, because `puppet/snmp` only creates that
-    directory when the client is managed (`install.pp`).
-  - `$_autoupgrade` is derived from `$package_ensure`: `true` only when it is
-    `'latest'` (`install.pp`).
-  - Trap config dir (`install.pp`): the user trap dir + `includeDir` line
-    are only declared when `$trap_service_ensure != 'stopped'`. Otherwise the
-    directory is unmanaged, not removed.
-  - **Data transform** (`install.pp`): calls the three list functions to
-    turn the view/group/access hashes into arrays of `snmpd.conf` directive
-    strings, then declares `class { 'simp_snmpd::install::vacmusers': daemon =>
-    'snmpd' }` and the big `class { 'snmp': ... }` (`install.pp`),
-    passing the generated `views`/`groups`/`accesses` arrays and forcing
-    `com2sec`/`com2sec6` empty (USM-only, no community strings).
+- `directive` — matches any line for the directive, so a changed value replaces it.
+- `unique` — one line only (`agentaddress`): a repeated identical
+  `agentaddress` line stops snmpd from starting, so stale lines are removed first.
+- `entry` — one line per value (`includeDir`).
+- `shell` — `KEY="value"` in `/etc/sysconfig/*`.
 
-- **`simp_snmpd::install::vacmusers` (`manifests/install/vacmusers.pp`)** —
-  Private, `$daemon`-parameterized. Iterates `$v3_users_hash` and declares a
-  `snmp::snmpv3_user` per user (`vacmusers.pp`). Per user:
-  - `authpass`/`privpass`: if the hash value is `undef`/`UNDEF` (string or real
-    undef) it **auto-generates a stable password** via
-    `simplib::passgen("snmp_auth_${user}")` / `passgen("snmp_priv_${user}")`;
-    otherwise it uses the supplied value (`vacmusers.pp`).
-  - `authtype`/`privtype` default to `$defauthtype`/`$defprivtype` when unset
-    (`vacmusers.pp`).
-  - **Per-user check** (`vacmusers.pp`): `Simp_snmpd::V3user` on
-    `$v3_users_hash` checks the keys, types and password length. This class
-    then `fail()`s, naming the user, when the *resolved* privacy type is not in
-    `$supported_privtypes`.
+Keys and values are escaped with `regexpescape()`. Directive names are matched
+case-insensitively, because net-snmp ignores their case.
 
-- **`simp_snmpd::config` (`manifests/config.pp`)** — `contain`s
-  `config::agent` unconditionally, then `include`s `config::firewall`
-  and `config::logging` gated on `$firewall` and `$syslog` respectively
-  (`config.pp`).
-  - **`config::agent` (`config/agent.pp`)** — writes
-    `${simp_snmpd_dir}/agent.conf` from `templates/snmpd/agent.conf.epp`
-    (agentuser/agentgroup, getbulk limits, leave_pidfile).
-  - **`config::firewall` (`config/firewall.pp`)** — asserts `simp/iptables`,
-    runs `simp_snmpd::firewall_list($agentaddress)`, then opens
-    `iptables::listen::udp` / `iptables::listen::tcp_stateful` per parsed entry
-    with `trusted_nets => $trusted_nets`. `ipx`/`pvc` and other transports are
-    silently ignored (`config/firewall.pp`).
-  - **`config::logging` (`config/logging.pp`)** — asserts `simp/rsyslog`,
-    `include`s `rsyslog`, adds an `rsyslog::rule::local` routing `programname ==
-    'snmpd'` to `$logfile` with `stop_processing => true`; if `$logrotate` is
-    also set, asserts `simp/logrotate` and adds a `logrotate::rule`. Manages
-    `$logfile` with `seltype => 'snmpd_log_t'`.
+### Where a setting is written decides whether it takes effect
 
-- **`simp_snmpd::rsync` (`manifests/rsync.pp`)** — one of two non-entry classes that are **not** `assert_private()`'d (the other being `simp_snmpd::install`). Asserts `simp/rsync`, `include`s
-  `rsync`, and pulls dlmod `.so` modules (`rsync_dlmod`) and/or MIBs
-  (`rsync_mibs`) from `$rsync_server`, authenticating with a `simplib::passgen`
-  password keyed on `snmp_${environment}_${downcase(os_name)}` (`rsync.pp` downcases `$facts['os']['name']`). When `$dlmods` is set it
-  writes a `dlmod.conf` with `dlmod` lines. All rsyncs `notify => Service['snmpd']`.
+net-snmp keeps the **last** value it reads for a single-valued directive
+`[verified — EL8/9/10 containers]`. So `config.pp` writes those directives into
+`snmpd.conf` and adds the `includeDir` lines after them, and the administrators'
+directory after this module's. A drop-in file therefore never overrides a
+directive set in `snmpd.conf` by this module, and an administrator's directory
+still wins over both.
 
-- **`simp_snmpd::install::snmpduser` (`manifests/install/snmpduser.pp`)** —
-  Included only when `$manage_snmpd_user` or `$manage_snmpd_group`. Creates the
-  config owner `user` / group `group` — but **only when the owner/group is not
-  `'root'`** (`snmpduser.pp`).
+### Views, groups, access and dlmods
 
-**The VACM / USM model.** SNMPv3 access control is expressed as four moving
-parts that the module builds from Hiera and hands to `puppet/snmp`:
+`view_hash`, `group_hash` and `access_hash` merge with `hash`, `dlmods_entries`
+with `deep` (`data/common.yaml`). Each entry may carry `ensure: absent`, which
+removes its file. The functions `simp_snmpd::viewlist`, `grouplist` and
+`accesslist` (`lib/puppet/functions/simp_snmpd/`) return the lines of a
+directive without its keyword, and `entry.pp` writes them with it.
+`dlmods` is the deprecated Array form. `simp_snmpd::entries`
+(`functions/entries.pp`) combines it with `dlmods_entries`, applying the Array
+entries last, and a `--name` entry becomes `absent`. Never let one parameter
+accept both an Array and a Hash.
 
-1. **Users** (`$v3_users_hash`) → `snmp::snmpv3_user` — USM identities with
-   auth/priv type + password (auto-generated if omitted).
-2. **Views** (`$view_hash`) → `simp_snmpd::viewlist` — each entry is
-   `included`/`excluded` OID subtrees, emitted as `"<viewname> <included|
-   excluded> <oid>"` lines (`viewlist.rb`). Any key other than
-   included/excluded raises.
-3. **Groups** (`$group_hash`) → `simp_snmpd::grouplist` — map a security name
-   (user) to a group under a security model, emitted as `"<group> <model>
-   <secname>"`; `secname` may be an array (one line each). Requires `secname`;
-   validates `model` (`grouplist.rb`).
-4. **Access** (`$access_hash`) → `simp_snmpd::accesslist` — bind a group to a
-   `read/write/notify` view triple at a security level, emitted as `"<group>
-   <context> <model> <level> <prefx> <read> <write> <notify>"`; requires both
-   `view` and `groups`, defaults unspecified views to `none` and level/model to
-   the class defaults (`accesslist.rb`).
+### SNMPv3 users (`config/users.pp`, `config/user.pp`, `functions/user_plan.pp`)
 
-`data/common.yaml` ships a working example of all four (users `snmp_ro`/
-`snmp_rw`, `systemview`/`iso1` views, `readonly_group`/`readwrite_group`,
-`readaccess`/`systemwrite` access).
+puppet/snmp's `snmp::snmpv3_user` does `include snmp`, so this module manages
+`/var/lib/net-snmp/snmpd.conf` itself `[verified — EL9 container]`:
 
-**Functions** (all Ruby, `lib/puppet/functions/simp_snmpd/`, all return arrays
-of `snmpd.conf` directive strings):
+1. `simp_snmpd::user_plan` compares each user with the `snmpv3_user` fact (hashes
+   from `snmp::snmpv3_usm_hash`, and the protocols) and returns `create`,
+   `remove` or `none`. Passwords not set in Hiera come from `simplib::passgen`.
+2. For any change: stop snmpd if it is running, delete the user's `usmUser` line
+   if needed, add a `createUser` line, then start snmpd again, unless
+   `snmpd_service_ensure` is `stopped`.
+3. snmpd turns `createUser` lines into `usmUser` lines when it starts. It rewrites
+   `usmUser` lines when it exits, so a line deleted while snmpd runs comes back.
+   That is why the user edit happens while snmpd is stopped.
+4. `usmUser` lines store the user name hex-encoded (`0x736e6d70…`). Puppet can't
+   hex-encode, so `simp_snmpd::usmuser_match` (Ruby) builds the regex.
 
-- `simp_snmpd::accesslist(access_hash, defaultmodel, defaultlevel)` — VACM
-  access lines (`accesslist.rb`).
-- `simp_snmpd::firewall_list(agent_array)` — parses `$agentaddress` entries into
-  `[protocol, port, apply]` triples for the firewall class; skips
-  `localhost`/`127.0.0.1`/`[::1]` and non-IP transports, defaults port 161 (22
-  for ssh) (`firewall_list.rb`).
-- `simp_snmpd::grouplist(group_hash, defaultmodel)` — VACM group lines
-  (`grouplist.rb`).
-- `simp_snmpd::viewlist(view_hash)` — VACM view lines (`viewlist.rb`).
+Never run snmpd with `-C` in tests of this: it skips the persistent file.
 
-**Types** (`types/`):
+### Gotchas
 
-- `Simp_snmpd::Authtype = Enum['SHA','SHA-256']` (`authtype.pp`).
-- `Simp_snmpd::Privtype = Enum['AES','AES-256']` (`privtype.pp`).
-- `Simp_snmpd::Seclevel = Enum['noAuthNoPriv','authNoPriv','authPriv']`
-  (`seclevel.pp`).
-- `Simp_snmpd::Secmodel = Enum['usm']` — **USM only** by design; the broader
-  enum is commented out (`secmodel.pp`).
-- `Simp_snmpd::Vacmlevel = Enum['noauth','auth','priv']` (`vacmlevel.pp`).
-
-**Templates** (`templates/`): `snmpd/agent.conf.epp` (EPP, agent.conf, used by
-`config::agent`); `snmp/snmpd.conf.erb` and `snmp/snmptrapd.conf.erb` (ERB —
-present in-tree but the config path drives `puppet/snmp`, which renders the
-main config files).
-
-### Gotchas / non-obvious details
-
-- **USM / SNMPv3 only.** `$version` other than `3` does nothing but emit a
-  `notify` (`init.pp`); `Secmodel` is locked to `usm` (`secmodel.pp`);
-  `com2sec`/`com2sec6` are forced empty (`install.pp`). No SNMPv1/v2c
-  community strings. Use `puppet/snmp` directly for older versions.
-- **This module does not manage snmptrap.** It only lays down an `includeDir`
-  for the trap daemon and leaves the service `stopped` by default
-  (`init.pp`, `install.pp`).
-- **`MD5` and `DES` are never accepted**, although `puppet/snmp` allows them.
-  Parameter types reject them, for the defaults and for each user.
-- **`fips` is deprecated and has no effect** (`init.pp`).
-- **Purging `${simp_snmpd_dir}` is opt-in** (`$purge_simp_snmpd_dir`,
-  `install.pp`) because it deletes anything Puppet doesn't manage there. The
-  `${user_snmpd_dir}` (`snmpd.d`) is the intended place for out-of-band operator config, and is only managed when
-  `$include_userdir` is true.
-- **Passwords are auto-generated and stable** via `simplib::passgen` keyed on
-  the username (`vacmusers.pp`) and on `snmp_${environment}_${downcase(os_name)}` for rsync (`rsync.pp` downcases the OS name). Omitting `authpass`/`privpass` is the norm,
-  not an error.
-- **Every optional integration is guarded** by
-  `simplib::assert_optional_dependency` *and* a `simp_options::*` toggle
-  (default `false`); nothing optional is hard-`include`d. See the dependency and
-  seam sections.
-- **`rsync` and `install` are the non-private classes besides the entry class** — neither `rsync.pp` nor `install.pp` calls `assert_private()`, unlike the other seven manifests (which do).
-- **`snmpduser` no-ops for `root`.** User/group are only created when the
-  configured owner/group differs from `'root'` (`snmpduser.pp`).
-- **`system_info` is deprecated and has no effect** (`init.pp`).
-- **`simp/simp_options` is NOT a declared dependency**, yet the manifest reads
-  the `simp_options::*` seam via `simplib::lookup` (provided by `simp/simplib`).
-  Keep the explicit `default_value` on every lookup.
-
-### Manifests using `assert_private()`
-
-Six of the nine classes are private (the three that are **not**: `simp_snmpd`, `simp_snmpd::install`, and `simp_snmpd::rsync`): `config.pp`, `config/agent.pp`, `config/firewall.pp`,
-`config/logging.pp`, `install/snmpduser.pp`,
-`install/vacmusers.pp`.
+- **USM / SNMPv3 only.** `Secmodel` is `usm`. No community strings.
+- **`MD5` and `DES` are never accepted.** `Authtype` and `Privtype` reject them.
+- **Passwords can't contain a double quote or line break** (`user_plan`).
+- **`${simp_snmpd_dir}` is purged only when `purge_simp_snmpd_dir` is true.** That
+  deletes whatever Puppet doesn't manage there. `${user_snmpd_dir}` is the place
+  for administrators' own files.
+- **`manage_client` is the one Boolean toggle** (installs `net-snmp-utils`, seeds
+  `snmp.conf`). It has no parameter that could carry the opt-in.
+- **Unmanaged service means unactivated config.** Edits land on disk and the
+  running snmpd keeps its old config until restarted. That's intended.
+- **A package's file is shared config.** `/etc/snmp/snmpd.conf` is owned by
+  `net-snmp` (`rpm -qf`): edit it in place, never replace it.
+- **`rsync` and `install` are public; other classes call `assert_private()`.**
 
 ## The `simp_options` / `simplib::lookup` seam
 
-This is the module's SIMP-integration seam (the natural target for a lookup-path
-unit test). All seven calls are parameter defaults in `manifests/init.pp`:
+`simp_options` isn't a declared dependency. `simp_options::firewall` has a module
+default in `simp_options` (3.2.0+), so `firewall` is a literal `false` and the
+profile restores it with `%{alias('simp_options::firewall')}`. A site that
+enforces the profile needs the `simp_options` module or the key in its own Hiera.
 
-| File | Key | `default_value` |
-|------|-----|-----------------|
-| `init.pp` | `simp_options::rsync::server` | `'127.0.0.1'` |
-| `init.pp` | `simp_options::rsync::timeout` | `2` |
-| `init.pp` | `simp_options::firewall` | `false` |
-| `init.pp` | `simp_options::syslog` | `false` |
-| `init.pp` | `simp_options::logrotate` | `false` |
-| `init.pp` | `simp_options::trusted_nets` | `['127.0.0.1']` |
-| `init.pp` | `simp_options::package_ensure` | `'installed'` |
+The other keys have no `simp_options` module default, so they keep their
+lookups and get no profile check:
 
-Keep routing SIMP feature toggles through `simplib::lookup('simp_options::*', {
-'default_value' => ... })` with an explicit default rather than assuming
-`simp_options` is included.
+| Parameter | Key | `default_value` |
+|-----------|-----|-----------------|
+| `rsync_server` | `simp_options::rsync::server` | `'127.0.0.1'` |
+| `rsync_timeout` | `simp_options::rsync::timeout` | `2` |
+| `syslog` | `simp_options::syslog` | `false` |
+| `logrotate` | `simp_options::logrotate` | `false` |
+| `trusted_nets` | `simp_options::trusted_nets` | `['127.0.0.1']` |
+| `package_ensure` | `simp_options::package_ensure` | `'installed'` |
+
+## The `simp:defaults` profile
+
+- `SIMP/compliance_profiles/profile-simp_defaults.yaml` lists the checks and
+  `checks.yaml` defines them, with IDs `simp:defaults.simp_snmpd.<param>`.
+- It restores everything 4.1.0 defaulted: services, `snmpd_options`,
+  `agentaddress` (localhost), `default_community: absent`, the system
+  information, the getbulk limits, the users, views, groups and access rules,
+  `firewall` and `purge_simp_snmpd_dir`.
+- Values the bare include needs (`supported_privtypes`, the package name) stay in
+  `data/common.yaml` or the code defaults.
+- `spec/classes/simp_defaults_profile_spec.rb` covers enforced, overridden and
+  `simp_options::firewall` contexts through `spec/fixtures/hieradata/`. Add a
+  check to the profile, to `checks.yaml` and to this spec together.
 
 ## Dependencies
 
 `metadata.json` is the source of truth for version ranges, the runtime
 requirement and the supported OS matrix; don't copy them here.
 
-Module dependencies:
-
-- `simp/simplib` (provides `simplib::lookup`,
-  `simplib::assert_optional_dependency`, `simplib::passgen`, and the `Simplib::*`
-  types).
-- `puppet/snmp` (the upstream Net-SNMP module — provides `class { 'snmp' }` and
-  the `snmp::snmpv3_user` define this module drives).
-- `puppetlabs/stdlib` (provides `Stdlib::*` types and `pick()`).
+- `simp/simplib` (`simplib::lookup`, `simplib::assert_optional_dependency`,
+  `simplib::passgen`, the `Simplib::*` types).
+- `puppet/snmp` (the `snmpv3_user` fact and `snmp::snmpv3_usm_hash`).
+- `puppetlabs/stdlib` (`Stdlib::*` types, `pick()`, `deprecation()`).
 
 Optional dependencies (`simp.optional_dependencies` in `metadata.json`), each
-enforced at runtime by `simplib::assert_optional_dependency` only when its
-`simp_options` toggle is on:
-
-- `simp/iptables` (`config/firewall.pp`)
-- `simp/rsyslog` (`config/logging.pp`)
-- `simp/logrotate` (`config/logging.pp`)
-- `simp/rsync` (`rsync.pp`)
-
-The runtime requirement in `metadata.json` still names `puppet`, an older
-baseline. SIMP is migrating Puppet → OpenVox; when `metadata.json` switches it
-to `openvox`, update the `Gemfile` gem (below) to match.
+checked with `simplib::assert_optional_dependency` only when used:
+`simp/iptables` (`config/firewall.pp`), `simp/rsyslog` and `simp/logrotate`
+(`config/logging.pp`), `simp/rsync` (`rsync.pp`).
 
 ## Repository layout
 
-- `manifests/init.pp` — public `simp_snmpd` class; parameters + the version gate
-  and install→config→service chain.
-- `manifests/install.pp` — `simp_snmpd::install`; privacy type check, includeDir
-  wiring, data transform, the `class { 'snmp' }` declaration.
-- `manifests/install/vacmusers.pp` — private, `$daemon`-parameterized; creates
-  `snmp::snmpv3_user` per user (auto-passgen, per-user type check).
-- `manifests/install/snmpduser.pp` — private; optional owner user/group.
-- `manifests/config.pp` — private; contains `config::agent`, gates the two
-  optional config classes.
-- `manifests/config/{agent,firewall,logging}.pp` — private config
-  sub-classes (agent.conf template; iptables; rsyslog+logrotate).
-- `manifests/rsync.pp` — `simp_snmpd::rsync`; dlmod/MIB rsync (non-private).
-- `lib/puppet/functions/simp_snmpd/{accesslist,firewall_list,grouplist,viewlist}.rb`
-  — Ruby functions that build `snmpd.conf` directive arrays.
-- `types/{authtype,privtype,seclevel,secmodel,vacmlevel}.pp` — the custom data types.
-- `templates/snmpd/agent.conf.epp`, `templates/snmp/{snmpd,snmptrapd}.conf.erb`
-  — config templates.
-- `data/common.yaml` — required hashes (users/views/groups/access), their
-  `hash`-merge `lookup_options`, and `snmpd_options`.
-- `metadata.json` — deps, optional deps, OS matrix, Puppet requirement.
-- `spec/` — rspec-puppet unit tests; `spec/spec_helper.rb` requires
-  `puppetlabs_spec_helper/module_spec_helper`.
-- `REFERENCE.md` — generated Puppet Strings reference.
-- **CI has no acceptance job.** `.github/workflows/pr_tests.yml` runs the
-  standard six jobs only (`puppet-syntax`, `puppet-style`, `ruby-style`,
-  `file-checks`, `releng-checks`, `spec-tests`). Beaker nodesets exist
-  (`spec/acceptance/nodesets/default.yml`, `oel.yml`) but are **run manually**,
-  not in CI.
+- `manifests/` — classes: `init`, `install`, `config`, `service`, `rsync`;
+  `install/snmpduser`; `config/{entry,setting,user,users,firewall,logging}`.
+- `functions/{entries,user_plan}.pp` — Puppet-language functions.
+- `lib/puppet/functions/simp_snmpd/` — Ruby functions: `accesslist`,
+  `firewall_list`, `grouplist`, `viewlist`, `usmuser_match`.
+- `types/` — `Authtype`, `Privtype`, `Seclevel`, `Secmodel`, `Vacmlevel`,
+  `V3user`, `EntryOptions`, `Name`, `Options`, `Text`.
+- `data/common.yaml` — `lookup_options` merge strategies and
+  `supported_privtypes`. No other defaults.
+- `SIMP/compliance_profiles/` — the `simp:defaults` profile.
+- `spec/classes`, `spec/functions` — unit tests; `spec/fixtures/hieradata/` —
+  profile fixtures. `spec/acceptance/` — Beaker suite, run by hand, not in CI.
+- `REFERENCE.md` — generated; run `bundle exec rake strings:generate:reference`
+  after changing parameters, types or functions, and `bundle exec rake
+  validate:strings` to check for drift.
 
 ## Common commands
 
 ```sh
-# Install dependencies
 bundle install
-
-# Run all unit tests
-bundle exec rake spec
-
-# Puppet lint
-bundle exec rake lint
-
-# Ruby lint
-bundle exec rake rubocop
-
-# Regenerate REFERENCE.md from puppet-strings docstrings
-puppet strings generate --format markdown --out REFERENCE.md
-
-# Run a beaker acceptance suite manually (not run in CI)
-bundle exec rake beaker:suites[default]
-bundle exec rake beaker:suites[default,oel]
+bundle exec rake spec                       # unit tests
+bundle exec rake lint                       # puppet-lint
+bundle exec rake syntax
+bundle exec rake metadata_lint
+bundle exec rubocop lib spec
+bundle exec rake strings:generate:reference
+bundle exec rake pkg:check_version pkg:compare_latest_tag[,true]
+bundle exec rake beaker:suites[default]     # by hand
 ```
-
-Relevant gem pins (from `Gemfile`): the tested Puppet range defaults to
-`['>= 7', '< 9']` (`Gemfile`) and is applied via `gem 'puppet',
-puppet_version` — the **`puppet` gem only** (`Gemfile`), matching the older
-`metadata.json` baseline. Other pins: `rubocop ~> 1.88.0` (`Gemfile`),
-`puppetlabs_spec_helper ~> 8.0.0` (`Gemfile`), `simp-rake-helpers ~> 5.24.0`
-(`Gemfile`), `simp-beaker-helpers ~> 2.0.0` (`Gemfile`).
 
 ## Conventions
 
-- Preserve the `@summary` / `@param` puppet-strings docstrings — they drive
-  `REFERENCE.md`. Regenerate `REFERENCE.md` after changing docs or parameters.
-- Keep the module **USM/SNMPv3-only**: don't reintroduce `com2sec` or non-`usm`
-  security models here — send those to `puppet/snmp` directly.
-- Build `snmpd.conf` directives through the four functions; keep their strict
-  validation (unknown keys raise) rather than silently accepting bad hashes.
-- Check auth/priv types both for the class defaults and per user. Never accept
-  `MD5` or `DES`.
-- Guard every optional integration with `simplib::assert_optional_dependency`
-  plus its `simp_options::*` toggle; don't hard-`include` optional modules.
-- Route SIMP feature toggles through `simplib::lookup('simp_options::*', {
-  'default_value' => ... })` with an explicit default.
-- Keep the required hashes and `snmpd_options` in `data/common.yaml` with their
-  `hash`-merge `lookup_options`, not hard-coded in the manifest.
-- `Gemfile`, `spec/spec_helper.rb`, and `.github/workflows/pr_tests.yml` are
-  baseline-managed (puppetsync) — push changes upstream to the baseline, not
-  here.
-- Match the existing 2-space Puppet indentation and aligned-arrow parameter
-  style used in `manifests/init.pp`.
+- Keep the module **USM/SNMPv3-only**, and never accept `MD5` or `DES`.
+- Every new setting is three-state and independent: `undef` leaves it alone,
+  `'absent'` removes it, and nothing depends on a profile, a purge or another
+  toggle. Lists are `*_entries` Hashes of `Simp_snmpd::EntryOptions`.
+- Edit shared files in place and gate every editing resource on the package.
+- Don't add `manage_*` toggles, and don't add `simp/compliance_engine` to
+  `metadata.json`.
+- `Gemfile`, `spec/spec_helper.rb` and `.github/workflows/pr_tests.yml` are
+  baseline-managed (puppetsync): change them upstream.
+- Match the 2-space Puppet indentation and aligned-arrow style of `init.pp`.

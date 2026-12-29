@@ -1,3 +1,6 @@
+* Wed Dec 23 2026 Steven Pritchard <steve@sicura.us> - 5.0.1
+- Allow puppet/snmp 9.x
+
 * Wed Dec 16 2026 Hazel Caballero <hazel@sicura.us> - 5.0.0
 - BREAKING: A bare `include simp_snmpd` now only installs `net-snmp`. It no
   longer manages the `snmpd` and `snmptrapd` services, rewrites `snmpd.conf`,
